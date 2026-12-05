@@ -2,84 +2,111 @@
   description = "A modern highly-customizable Subsonic TUI client built in Rust";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    flake-utils.url = "github:numtide/flake-utils";
+    nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst";
   };
 
-  outputs = { self, nixpkgs, flake-utils }:
-    (flake-utils.lib.eachDefaultSystem (system:
-      let
-        pkgs = import nixpkgs { inherit system; };
-
-        cargoToml = fromTOML (builtins.readFile ./ratune/Cargo.toml);
-
-        ratune = pkgs.rustPlatform.buildRustPackage {
+  outputs = {
+    self,
+    nixpkgs,
+  }: let
+    perSystem = f: builtins.mapAttrs f nixpkgs.legacyPackages;
+    inherit (nixpkgs) lib;
+  in {
+    packages = perSystem (system: pkgs: let
+      ratune = {
+        lib,
+        rustPlatform,
+        stdenv,
+        pkg-config,
+        alsa-lib,
+        dbus,
+        openssl,
+      }: let
+        cargoToml = lib.importTOML ./ratune/Cargo.toml;
+      in
+        rustPlatform.buildRustPackage {
           pname = "ratune";
           version = cargoToml.package.version;
 
-          src = ./.;
+          src = lib.cleanSource ./.;
 
           cargoLock = {
             lockFile = ./Cargo.lock;
           };
 
-          nativeBuildInputs = [ pkgs.pkg-config ];
-          buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-            pkgs.alsa-lib
-            pkgs.dbus
-            pkgs.openssl
+          nativeBuildInputs = [pkg-config];
+          buildInputs = lib.optionals stdenv.hostPlatform.isLinux [
+            alsa-lib
+            dbus
+            openssl
           ];
 
-          meta = with pkgs.lib; {
-            description = "A modern highly-customizable Subsonic TUI client built in Rust";
+          meta = {
+            description = "Modern highly-customizable Subsonic TUI client built in Rust";
             homepage = "https://github.com/acmagn/ratune";
-            license = licenses.mit;
+            license = lib.licenses.mit;
             mainProgram = "ratune";
           };
         };
-      in
-      {
-        packages.default = ratune;
-        packages.ratune = ratune;
+    in {
+      default = self.packages.${system}.ratune;
+      ratune = pkgs.callPackage ratune {};
+    });
 
-        apps.default = {
-          type = "app";
-          program = "${ratune}/bin/ratune";
-        };
-
-        devShells.default = pkgs.mkShell {
-          inputsFrom = [ ratune ];
-          nativeBuildInputs = [
-            pkgs.rustc
-            pkgs.cargo
-            pkgs.clippy
-            pkgs.rustfmt
-          ];
-        };
-      }
-    )) // {
-      overlays.default = final: prev: {
-        ratune = self.packages.${prev.system}.default;
+    apps = perSystem (system: _: {
+      default = {
+        type = "app";
+        program = lib.getExe self.packages.${system}.default;
       };
+    });
 
-      homeManagerModules.default = { config, lib, pkgs, ... }:
-        let
-          cfg = config.programs.ratune;
-        in
-        {
-          options.programs.ratune = {
-            enable = lib.mkEnableOption "Ratune Subsonic TUI music player";
+    devShells = perSystem (system: pkgs: {
+      default = pkgs.mkShell {
+        inputsFrom = [self.packages.${system}.default];
+        nativeBuildInputs = [
+          pkgs.rustc
+          pkgs.cargo
+          pkgs.clippy
+          pkgs.rustfmt
+        ];
+      };
+    });
 
-            package = lib.mkOption {
-              type = lib.types.package;
-              default = self.packages.${pkgs.system}.default;
-              description = "The ratune package to install.";
-            };
-          };
+    overlays.default = _: prev: {
+      ratune = self.packages.${prev.stdenv.hostPlatform.system}.default;
+    };
 
-          config = lib.mkIf cfg.enable {
-            home.packages = [ cfg.package ];
+    homeModules = {
+      default = self.homeModules.ratune;
+      ratune = {
+        config,
+        lib,
+        pkgs,
+        ...
+      }: let
+        cfg = config.programs.ratune;
+      in {
+        options.programs.ratune = {
+          enable = lib.mkEnableOption "Ratune Subsonic TUI music player";
+
+          package = lib.mkOption {
+            type = lib.types.package;
+            default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+            description = "The ratune package to install.";
           };
         };
+
+        config = lib.mkIf cfg.enable {
+          home.packages = [cfg.package];
+        };
+      };
     };
+
+    homeManagerModules = let
+      deprecateTo = builtins.warn "ratune: `homeManagerModules` is deprecated, please use `homeModules` instead.";
+    in {
+      default = deprecateTo self.homeModules.ratune;
+      ratune = deprecateTo self.homeModules.ratune;
+    };
+  };
 }
