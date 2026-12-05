@@ -13,41 +13,50 @@
     inherit (nixpkgs) lib;
   in {
     packages = perSystem (system: pkgs: let
-      cargoToml = fromTOML (builtins.readFile ./ratune/Cargo.toml);
+      ratune = {
+        lib,
+        rustPlatform,
+        stdenv,
+        pkg-config,
+        alsa-lib,
+        dbus,
+        openssl,
+      }: let
+        cargoToml = lib.importTOML ./ratune/Cargo.toml;
+      in
+        rustPlatform.buildRustPackage {
+          pname = "ratune";
+          version = cargoToml.package.version;
 
-      ratune = pkgs.rustPlatform.buildRustPackage {
-        pname = "ratune";
-        version = cargoToml.package.version;
+          src = lib.cleanSource ./.;
 
-        src = ./.;
+          cargoLock = {
+            lockFile = ./Cargo.lock;
+          };
 
-        cargoLock = {
-          lockFile = ./Cargo.lock;
+          nativeBuildInputs = [pkg-config];
+          buildInputs = lib.optionals stdenv.hostPlatform.isLinux [
+            alsa-lib
+            dbus
+            openssl
+          ];
+
+          meta = {
+            description = "Modern highly-customizable Subsonic TUI client built in Rust";
+            homepage = "https://github.com/acmagn/ratune";
+            license = lib.licenses.mit;
+            mainProgram = "ratune";
+          };
         };
-
-        nativeBuildInputs = [pkgs.pkg-config];
-        buildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-          pkgs.alsa-lib
-          pkgs.dbus
-          pkgs.openssl
-        ];
-
-        meta = with lib; {
-          description = "A modern highly-customizable Subsonic TUI client built in Rust";
-          homepage = "https://github.com/acmagn/ratune";
-          license = licenses.mit;
-          mainProgram = "ratune";
-        };
-      };
     in {
       default = self.packages.${system}.ratune;
-      ratune = ratune;
+      ratune = pkgs.callPackage ratune {};
     });
 
     apps = perSystem (system: _: {
       default = {
         type = "app";
-        program = "${self.packages.${system}.default}/bin/ratune";
+        program = lib.getExe self.packages.${system}.default;
       };
     });
 
@@ -64,30 +73,40 @@
     });
 
     overlays.default = _: prev: {
-      ratune = self.packages.${prev.system}.default;
+      ratune = self.packages.${prev.stdenv.hostPlatform.system}.default;
     };
 
-    homeManagerModules.default = {
-      config,
-      lib,
-      pkgs,
-      ...
-    }: let
-      cfg = config.programs.ratune;
-    in {
-      options.programs.ratune = {
-        enable = lib.mkEnableOption "Ratune Subsonic TUI music player";
+    homeModules = {
+      default = self.homeModules.ratune;
+      ratune = {
+        config,
+        lib,
+        pkgs,
+        ...
+      }: let
+        cfg = config.programs.ratune;
+      in {
+        options.programs.ratune = {
+          enable = lib.mkEnableOption "Ratune Subsonic TUI music player";
 
-        package = lib.mkOption {
-          type = lib.types.package;
-          default = self.packages.${pkgs.system}.default;
-          description = "The ratune package to install.";
+          package = lib.mkOption {
+            type = lib.types.package;
+            default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+            description = "The ratune package to install.";
+          };
+        };
+
+        config = lib.mkIf cfg.enable {
+          home.packages = [cfg.package];
         };
       };
+    };
 
-      config = lib.mkIf cfg.enable {
-        home.packages = [cfg.package];
-      };
+    homeManagerModules = let
+      deprecateTo = builtins.warn "ratune: `homeManagerModules` is deprecated, please use `homeModules` instead.";
+    in {
+      default = deprecateTo self.homeModules.ratune;
+      ratune = deprecateTo self.homeModules.ratune;
     };
   };
 }
