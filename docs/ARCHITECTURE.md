@@ -26,6 +26,8 @@ On Unix, `[player] daemon` (default true) runs a headless `ratune daemon` proces
 
 A `SampleTap` wrapper copies decoded samples into a shared ring buffer for FFT analysis by the visualizer.
 
+Ogg Opus tracks are decoded by the pure-Rust [`opus-pure`](https://crates.io/crates/opus-pure) crate instead of symphonia (rodio's backend), which has no Opus codec. The `opus_source` module wraps an `OggOpusReader` + `OpusDecoder` as a rodio `Source` (`OpusSource<R: Read>`), so Opus works for streams, whole-body downloads, and cache files alike. Files are detected by Ogg/`OpusHead` magic bytes (cache files have no extension). Seeking is not supported for Opus (`try_seek` returns `NotSupported`); duration, gapless queueing, and volume work as usual.
+
 **`ratune`** (binary) owns the `App` struct, which holds all application state. The event loop runs on tokio and uses `select!` to race crossterm key/mouse events, player events, library update channels, and timer ticks.
 
 Scrobbling hooks into `PlayerEvent::TrackStarted` (now playing) and progress ticks (listen thresholds). Failed Audioscrobbler submissions are persisted under `~/.local/share/ratune/scrobble-queue.json` and retried on startup via background tokio tasks, using the same `LibraryUpdate` channel as other network work.
