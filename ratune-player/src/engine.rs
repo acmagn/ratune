@@ -18,6 +18,7 @@ use reqwest::header::ACCEPT_ENCODING;
 use rodio::{Decoder, Player, Source};
 
 use crate::adts_normalize::AdtsNormalizeReader;
+use crate::opus_source::{is_ogg_opus, OpusSource};
 use crate::output::{Output, OutputChange};
 use crate::stream::{
     open_live_stream_with_metadata, open_stream, track_http_client, DownloadStatus,
@@ -551,7 +552,7 @@ impl Engine<'_> {
         // ── Load (network or disk) ──────────────────────────────────────────
         let loaded = match &final_payload {
             PlayPayload::Url(url) => load_url_track(url),
-            PlayPayload::Cached(path) => read_cached_and_decode(path).map(TrackSource::from_memory),
+            PlayPayload::Cached(path) => read_cached_and_decode(path),
         };
         let source = match loaded {
             Ok(s) => s,
@@ -710,7 +711,7 @@ impl Engine<'_> {
                 replay_gain,
             } => {
                 self.spawn_enqueue(duration, None, replay_gain, move || {
-                    read_cached_and_decode(&path).map(TrackSource::from_memory)
+                    read_cached_and_decode(&path)
                 });
             }
             PlayerCommand::Pause => self.set_playing(false),
@@ -757,8 +758,9 @@ fn load_url_track(url: &str) -> Result<TrackSource> {
     let fallback = reader.reopen();
     match TrackSource::from_stream(reader) {
         Ok(source) => Ok(source),
-        Err(_) => TrackSource::from_completed_stream(fallback)
-            .or_else(|_| download_and_decode(url).map(TrackSource::from_memory)),
+        Err(_) => {
+            TrackSource::from_completed_stream(fallback).or_else(|_| download_and_decode(url))
+        }
     }
 }
 
@@ -801,10 +803,22 @@ fn fetch_track_bytes(url: &str, accept_identity: bool) -> Result<Vec<u8>> {
     Ok(bytes.to_vec())
 }
 
-fn read_cached_and_decode(path: &std::path::Path) -> Result<Decoder<Cursor<Vec<u8>>>> {
+fn read_cached_and_decode(path: &std::path::Path) -> Result<TrackSource> {
     let bytes =
         std::fs::read(path).with_context(|| format!("reading cached track {}", path.display()))?;
-    build_symphonia_decoder(bytes)
+    build_decoder_source(bytes)
+}
+
+/// Build a track source from whole-body bytes, routing Ogg Opus to the
+/// pure-Rust opus decoder (symphonia/rodio cannot decode Opus). Cached files
+/// have no extension, so detection is by magic bytes.
+fn build_decoder_source(bytes: Vec<u8>) -> Result<TrackSource> {
+    if is_ogg_opus(&bytes) {
+        let source =
+            OpusSource::new(Cursor::new(bytes)).context("decoding Ogg Opus (corrupt file?)")?;
+        return Ok(TrackSource::from_opus_memory(source));
+    }
+    Ok(TrackSource::from_memory(build_symphonia_decoder(bytes)?))
 }
 
 fn build_symphonia_decoder(bytes: Vec<u8>) -> Result<Decoder<Cursor<Vec<u8>>>> {
@@ -903,7 +917,7 @@ fn live_stream_and_decode(
 ///   is_seekable = true internally.
 /// with_coarse_seek: bypasses the time_base requirement for accurate seeking
 ///   (unavailable on transcoded MP3 streams); seeks to the nearest keyframe.
-fn download_and_decode(url: &str) -> Result<Decoder<Cursor<Vec<u8>>>> {
+fn download_and_decode(url: &str) -> Result<TrackSource> {
     let mut last_err: Option<anyhow::Error> = None;
     for attempt in 0..4u32 {
         if attempt > 0 {
@@ -911,7 +925,7 @@ fn download_and_decode(url: &str) -> Result<Decoder<Cursor<Vec<u8>>>> {
         }
         // After a few normal tries (compressed transfer), ask for identity once.
         let identity = attempt == 3;
-        match fetch_track_bytes(url, identity).and_then(build_symphonia_decoder) {
+        match fetch_track_bytes(url, identity).and_then(build_decoder_source) {
             Ok(decoder) => return Ok(decoder),
             Err(e) => {
                 // Preserve retries for truncated bodies, HTTP failures, and decode
