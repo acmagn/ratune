@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -23,7 +24,7 @@ use crate::stream::{
     open_live_stream_with_metadata, open_stream, track_http_client, DownloadStatus,
     StreamFormatHint, StreamingReader,
 };
-use crate::tap::SampleTap;
+use crate::tap::{CancellableSource, SampleTap};
 use crate::track::{is_not_buffered, TrackSource};
 
 type SampleBuffer = Arc<Mutex<VecDeque<f32>>>;
@@ -71,6 +72,9 @@ pub enum PlayerCommand {
         duration: Option<Duration>,
         replay_gain: Option<f32>,
     },
+    /// Drop a pending/queued gapless next track (queue order changed); `AboutToFinish`
+    /// will fire again if the current track is still close to the end.
+    ClearNext,
     Pause,
     Resume,
     Stop,
@@ -216,11 +220,26 @@ struct TrackState {
     was_playing: bool,
     next_total: Option<Duration>,
     next_queued: bool,
+    /// Cancels the appended gapless next source when the queue changes.
+    next_cancel: Option<Arc<AtomicBool>>,
     /// Dropping it abandons the load (and its download).
     pending_next: Option<PendingNext>,
     about_to_finish_sent: bool,
     prev_elapsed: Duration,
     live_metadata_rx: Option<mpsc::Receiver<String>>,
+}
+
+impl TrackState {
+    /// Drop a pending/queued gapless next and allow `AboutToFinish` to re-fire.
+    fn clear_next(&mut self) {
+        self.pending_next = None;
+        if let Some(cancelled) = self.next_cancel.take() {
+            cancelled.store(true, Ordering::Release);
+        }
+        self.next_queued = false;
+        self.next_total = None;
+        self.about_to_finish_sent = false;
+    }
 }
 
 struct Engine<'a> {
@@ -457,13 +476,17 @@ impl Engine<'_> {
                 self.track.next_total = total;
                 self.track.next_queued = true;
                 self.watch_download(url, &source);
+                let cancelled = Arc::new(AtomicBool::new(false));
+                self.track.next_cancel = Some(cancelled.clone());
                 if let Some(replay_gain) = replay_gain {
                     let amplified = source.amplify_decibel(replay_gain);
                     let tapped = SampleTap::new(amplified, self.sample_buffer.clone());
-                    self.player.append(tapped);
+                    self.player
+                        .append(CancellableSource::new(tapped, cancelled));
                 } else {
                     let tapped = SampleTap::new(source, self.sample_buffer.clone());
-                    self.player.append(tapped);
+                    self.player
+                        .append(CancellableSource::new(tapped, cancelled));
                 }
             }
             Err(e) => self.send(PlayerEvent::Error(format!("enqueue error: {e}"))),
@@ -713,6 +736,7 @@ impl Engine<'_> {
                     read_cached_and_decode(&path).map(TrackSource::from_memory)
                 });
             }
+            PlayerCommand::ClearNext => self.track.clear_next(),
             PlayerCommand::Pause => self.set_playing(false),
             PlayerCommand::Resume => self.set_playing(true),
             PlayerCommand::Stop => self.reset_tracks(),
@@ -925,4 +949,29 @@ fn download_and_decode(url: &str) -> Result<Decoder<Cursor<Vec<u8>>>> {
         }
     }
     Err(last_err.expect("loop runs at least once"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_next_cancels_queued_next_and_rearms_about_to_finish() {
+        let mut track = TrackState {
+            next_queued: true,
+            next_total: Some(Duration::from_secs(3)),
+            about_to_finish_sent: true,
+            ..TrackState::default()
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        track.next_cancel = Some(cancelled.clone());
+
+        track.clear_next();
+
+        assert!(cancelled.load(Ordering::Acquire));
+        assert!(track.next_cancel.is_none());
+        assert!(!track.next_queued);
+        assert!(track.next_total.is_none());
+        assert!(!track.about_to_finish_sent);
+    }
 }
