@@ -3496,6 +3496,29 @@ impl App {
             .insert(fetch_id, handle.abort_handle());
     }
 
+    /// Fetch cover art for `song` unless it is already cached, and reset the
+    /// dynamic accent to match. Called on track changes in every mode that owns
+    /// playback — including the daemon, which needs `art_cache` populated to
+    /// export MPRIS `artUrl` (the TUI is only a client while the daemon runs).
+    fn ensure_cover_art(&mut self, song: &ratune_subsonic::Song) {
+        let Some(cid) = song.cover_art.as_ref() else {
+            self.apply_dynamic_accent(None);
+            return;
+        };
+        let needs_fetch = self
+            .art_cache
+            .as_ref()
+            .map(|(cached_id, _)| cached_id != cid)
+            .unwrap_or(true);
+        if needs_fetch {
+            self.apply_dynamic_accent(None);
+            self.fetch_cover_art(cid.clone());
+        } else if self.art_cache.is_some() {
+            let accent = self.accent_from_art_cache();
+            self.apply_dynamic_accent(accent);
+        }
+    }
+
     /// Spawn a task to fetch raw cover art bytes for the given cover art ID.
     pub fn fetch_cover_art(&self, cover_id: String) {
         if !self.remote_available() {
@@ -4075,11 +4098,17 @@ impl App {
                     bytes.len()
                 ));
                 let fp = crate::ui::art_prepare::art_bytes_fingerprint(&bytes);
-                let decoded = crate::ui::art_prepare::art_bytes_decode(&bytes);
-                let accent = decoded
-                    .as_ref()
-                    .and_then(extract_accent_from_image)
-                    .or_else(|| extract_accent(&bytes));
+                // The daemon never renders art; it only needs the bytes for MPRIS.
+                let (decoded, accent) = if self.player_mode == PlayerMode::Daemon {
+                    (None, None)
+                } else {
+                    let decoded = crate::ui::art_prepare::art_bytes_decode(&bytes);
+                    let accent = decoded
+                        .as_ref()
+                        .and_then(extract_accent_from_image)
+                        .or_else(|| extract_accent(&bytes));
+                    (decoded, accent)
+                };
                 self.art_cache = Some((cover_id, bytes));
                 self.art_cache_fingerprint = Some(fp);
                 self.art_cache_decoded = decoded.map(|img| (fp, img));
@@ -4862,39 +4891,21 @@ impl App {
                     }
                 }
                 if let Some(song) = self.queue.current().cloned() {
-                    if !daemon {
-                        // Fetch cover art when the track has one and it differs from cache.
-                        let cover_id = song.cover_art.clone();
-                        if let Some(ref cid) = cover_id {
-                            let needs_fetch = self
-                                .art_cache
-                                .as_ref()
-                                .map(|(cached_id, _)| cached_id != cid)
-                                .unwrap_or(true);
-                            if needs_fetch {
-                                self.apply_dynamic_accent(None);
-                                self.fetch_cover_art(cid.clone());
-                            } else if self.art_cache.is_some() {
-                                let accent = self.accent_from_art_cache();
-                                self.apply_dynamic_accent(accent);
-                            }
-                        } else {
-                            self.apply_dynamic_accent(None);
-                        }
-                        if self.should_fetch_lyrics() {
-                            let cached_for_song = self
-                                .lyrics_cache
-                                .as_ref()
-                                .map(|(id, _)| id == &song.id)
-                                .unwrap_or(false);
-                            if !cached_for_song {
-                                self.fetch_lyrics(
-                                    song.id.clone(),
-                                    song.artist.clone().unwrap_or_default(),
-                                    song.title.clone(),
-                                    song.album.clone().unwrap_or_default(),
-                                );
-                            }
+                    // Daemon too: it owns MPRIS, and `artUrl` is exported from `art_cache`.
+                    self.ensure_cover_art(&song);
+                    if !daemon && self.should_fetch_lyrics() {
+                        let cached_for_song = self
+                            .lyrics_cache
+                            .as_ref()
+                            .map(|(id, _)| id == &song.id)
+                            .unwrap_or(false);
+                        if !cached_for_song {
+                            self.fetch_lyrics(
+                                song.id.clone(),
+                                song.artist.clone().unwrap_or_default(),
+                                song.title.clone(),
+                                song.album.clone().unwrap_or_default(),
+                            );
                         }
                     }
                     if !client {
@@ -4968,38 +4979,21 @@ impl App {
                     self.playback.paused = false;
                     self.playback.elapsed = std::time::Duration::ZERO;
                     if let Some(song) = self.queue.current().cloned() {
-                        if !daemon {
-                            let cover_id = song.cover_art.clone();
-                            if let Some(ref cid) = cover_id {
-                                let needs_fetch = self
-                                    .art_cache
-                                    .as_ref()
-                                    .map(|(cached_id, _)| cached_id != cid)
-                                    .unwrap_or(true);
-                                if needs_fetch {
-                                    self.apply_dynamic_accent(None);
-                                    self.fetch_cover_art(cid.clone());
-                                } else if self.art_cache.is_some() {
-                                    let accent = self.accent_from_art_cache();
-                                    self.apply_dynamic_accent(accent);
-                                }
-                            } else {
-                                self.apply_dynamic_accent(None);
-                            }
-                            if self.should_fetch_lyrics() {
-                                let cached_for_song = self
-                                    .lyrics_cache
-                                    .as_ref()
-                                    .map(|(id, _)| id == &song.id)
-                                    .unwrap_or(false);
-                                if !cached_for_song {
-                                    self.fetch_lyrics(
-                                        song.id.clone(),
-                                        song.artist.clone().unwrap_or_default(),
-                                        song.title.clone(),
-                                        song.album.clone().unwrap_or_default(),
-                                    );
-                                }
+                        // Daemon too: it owns MPRIS, and `artUrl` is exported from `art_cache`.
+                        self.ensure_cover_art(&song);
+                        if !daemon && self.should_fetch_lyrics() {
+                            let cached_for_song = self
+                                .lyrics_cache
+                                .as_ref()
+                                .map(|(id, _)| id == &song.id)
+                                .unwrap_or(false);
+                            if !cached_for_song {
+                                self.fetch_lyrics(
+                                    song.id.clone(),
+                                    song.artist.clone().unwrap_or_default(),
+                                    song.title.clone(),
+                                    song.album.clone().unwrap_or_default(),
+                                );
                             }
                         }
                         if self.cache.get_const(&song.id) {
