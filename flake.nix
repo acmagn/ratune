@@ -9,7 +9,10 @@
     self,
     nixpkgs,
   }: let
-    perSystem = f: builtins.mapAttrs f nixpkgs.legacyPackages;
+    perSystem = f:
+      nixpkgs.lib.genAttrs nixpkgs.lib.systems.flakeExposed (
+        system: f system nixpkgs.legacyPackages.${system}
+      );
     inherit (nixpkgs) lib;
   in {
     packages = perSystem (system: pkgs: let

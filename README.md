@@ -127,7 +127,7 @@ Home Manager (package only; config stays at `~/.config/ratune/config.toml`):
 
 ```nix
 {
-  imports = [ inputs.ratune.homeManagerModules.default ];
+  imports = [ inputs.ratune.homeModules.default ];
   programs.ratune.enable = true;
 }
 ```
