@@ -422,6 +422,7 @@ impl Engine<'_> {
             {
                 t.current_total = t.next_total.take();
                 t.next_queued = false;
+                t.next_cancel = None;
                 t.about_to_finish_sent = false;
                 let _ = self.evt_tx.send(PlayerEvent::TrackAdvanced);
             }
