@@ -4918,6 +4918,8 @@ impl App {
             PlayerEvent::AboutToFinish => {
                 if client {
                     // Daemon owns gapless enqueue.
+                } else if !self.playback.player_loaded {
+                    // Stop already unloaded the player; do not prefetch the next track.
                 } else if let Some(next) = self.queue.peek_next().cloned() {
                     let duration = next
                         .duration
@@ -5019,6 +5021,8 @@ impl App {
             PlayerEvent::TrackEnded => {
                 if client {
                     // Queue advance is applied from the daemon snapshot.
+                } else if !self.playback.player_loaded {
+                    // Intentional stop already unloaded the player.
                 } else if self
                     .playback
                     .current_song
@@ -5181,7 +5185,8 @@ impl App {
                 self.send_player(PlayerCommand::Stop);
                 self.playback.player_loaded = false;
                 self.playback.elapsed = std::time::Duration::ZERO;
-                self.playback.paused = false;
+                // Keep the current track selected, matching restored idle state.
+                self.playback.paused = true;
             }
             SeekDelta(dt_micros) => {
                 let cur = self.playback.elapsed.as_micros() as i128;

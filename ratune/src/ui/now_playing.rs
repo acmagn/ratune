@@ -115,7 +115,7 @@ impl ControlsClickCtx {
     pub fn from_app(app: &App) -> Self {
         Self {
             has_current_song: app.playback.current_song.is_some(),
-            paused: app.playback.paused,
+            paused: app.playback.paused || !app.playback.player_loaded,
             shuffled: app.queue.is_shuffled(),
             icons: app.theme.icons.clone(),
         }
@@ -627,7 +627,7 @@ fn np_context(app: &App) -> NowPlayingContext<'_> {
         song: app.playback.current_song.as_ref(),
         elapsed: app.playback.elapsed,
         total: app.playback.total,
-        paused: app.playback.paused,
+        paused: app.playback.paused || !app.playback.player_loaded,
         volume_percent: app.config.default_volume,
         queue_total_duration_secs: if is_radio {
             None
