@@ -1253,6 +1253,7 @@ impl App {
                     },
                     PlayerCommand::EnqueueNext { .. }
                     | PlayerCommand::EnqueueNextCached { .. }
+                    | PlayerCommand::ClearNext
                     | PlayerCommand::Quit => return,
                 };
                 let _ = ctrl.msg_tx.send(msg);
@@ -1305,6 +1306,15 @@ impl App {
     ) {
         let prev_id = self.playback.current_song.as_ref().map(|s| s.id.clone());
         let following = self.queue.selection_follows_playhead();
+        let queue_order_changed = self.queue.cursor != snap.cursor
+            || self.queue.loop_enabled != snap.loop_enabled
+            || self.queue.songs.len() != snap.songs.len()
+            || self
+                .queue
+                .songs
+                .iter()
+                .zip(snap.songs.iter())
+                .any(|(a, b)| a.id != b.id);
         self.queue.songs = snap.songs;
         self.queue.cursor = snap.cursor;
         if following {
@@ -1325,6 +1335,9 @@ impl App {
         self.playback.current_song = snap.current_song;
         self.playback.paused = snap.paused;
         self.playback.player_loaded = snap.player_loaded;
+        if self.player_mode == PlayerMode::Daemon && queue_order_changed {
+            self.invalidate_gapless_next();
+        }
         if apply_progress {
             self.playback.elapsed = Duration::from_millis(snap.elapsed_ms);
             self.playback.total = snap.total_ms.map(Duration::from_millis);
@@ -5233,6 +5246,11 @@ impl App {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn handle_mpris_control(&mut self, _c: crate::mpris::MprisControl) {}
 
+    /// Drop the player's preloaded gapless next so it re-resolves from the current queue.
+    fn invalidate_gapless_next(&mut self) {
+        self.send_player(PlayerCommand::ClearNext);
+    }
+
     /// Send a PlayUrl command for the song the queue cursor points at.
     fn play_current(&mut self) {
         if self.player_mode == PlayerMode::Client {
@@ -8753,6 +8771,7 @@ impl App {
         }
         self.queue.zero_position();
         self.queue.shuffle_active = true;
+        self.invalidate_gapless_next();
     }
 
     fn handle_toggle_shuffle_mode(&mut self) {
@@ -8846,6 +8865,7 @@ impl App {
         let added = songs.len();
         let first = songs.first().cloned();
         self.queue.append_block(songs, self.shuffle_mode);
+        self.invalidate_gapless_next();
         let focus = self.queue.songs.len().saturating_sub(1);
         self.focus_queue_selection(focus);
         let result = QueueAddResult {
@@ -8881,6 +8901,7 @@ impl App {
         } else {
             self.queue.prepend_songs(songs);
         }
+        self.invalidate_gapless_next();
         self.focus_queue_selection(0);
         let result = QueueAddResult {
             added,
@@ -8898,6 +8919,7 @@ impl App {
             QueueState::default().filter_duplicate_adds(songs, self.config.queue_skip_duplicates);
         let added = songs.len();
         self.queue.replace_with_block(songs, self.shuffle_mode);
+        self.invalidate_gapless_next();
         let focus = if added > 0 {
             self.focus_queue_selection(0);
             self.flash_queue_replaced(added);
@@ -9081,6 +9103,7 @@ impl App {
         if self.queue.remove_at(idx).is_none() {
             return;
         }
+        self.invalidate_gapless_next();
         self.queue
             .scroll_clamp_selection_visible(self.queue_viewport_rows.max(1));
 
@@ -9149,10 +9172,12 @@ impl App {
         }
         self.queue.clamp_indices();
         self.focus_queue_selection(self.queue.selection);
+        self.invalidate_gapless_next();
     }
 
     fn handle_toggle_queue_loop(&mut self) {
         self.queue.loop_enabled = !self.queue.loop_enabled;
+        self.invalidate_gapless_next();
         let state = if self.queue.loop_enabled { "on" } else { "off" };
         self.flash_status_secs(format!("Queue loop {state}"), 2);
     }

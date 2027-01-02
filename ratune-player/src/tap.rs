@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -53,12 +54,71 @@ impl<S: Source<Item = f32>> Source for SampleTap<S> {
     }
 }
 
+/// A source that ends immediately once `cancelled` is set.
+/// Lets a preloaded gapless next track be dropped if the queue changes before it starts.
+pub struct CancellableSource<S> {
+    inner: S,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl<S> CancellableSource<S> {
+    pub fn new(inner: S, cancelled: Arc<AtomicBool>) -> Self {
+        Self { inner, cancelled }
+    }
+}
+
+impl<S: Source<Item = f32>> Iterator for CancellableSource<S> {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if self.cancelled.load(Ordering::Acquire) {
+            None
+        } else {
+            self.inner.next()
+        }
+    }
+}
+
+impl<S: Source<Item = f32>> Source for CancellableSource<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        if self.cancelled.load(Ordering::Acquire) {
+            Some(0)
+        } else {
+            self.inner.current_span_len()
+        }
+    }
+    fn channels(&self) -> ChannelCount {
+        self.inner.channels()
+    }
+    fn sample_rate(&self) -> SampleRate {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.inner.try_seek(pos)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::num::NonZero;
     use rodio::buffer::SamplesBuffer;
     use rodio::Source;
+
+    #[test]
+    fn cancellable_source_stops_once_cancelled() {
+        let ch = NonZero::new(1u16).expect("channels");
+        let rate = NonZero::new(48_000u32).expect("rate");
+        let inner = SamplesBuffer::new(ch, rate, vec![0.25f32; 100]);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut src = CancellableSource::new(inner, cancelled.clone());
+        assert_eq!(src.next(), Some(0.25));
+        cancelled.store(true, Ordering::Release);
+        assert!(src.is_exhausted());
+        assert_eq!(src.next(), None);
+    }
 
     #[test]
     fn sample_tap_retains_at_most_4096_samples() {
