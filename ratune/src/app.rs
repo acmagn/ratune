@@ -5140,6 +5140,20 @@ impl App {
         }
     }
 
+    /// Show playback as stopped after sending [`PlayerCommand::Stop`]. A library track
+    /// stays selected so Play can restart it. A radio station is cleared, because a
+    /// station that isn't loaded is shown as buffering.
+    #[cfg(unix)]
+    pub(crate) fn mark_stopped(&mut self) {
+        self.playback.player_loaded = false;
+        self.playback.elapsed = Duration::ZERO;
+        self.playback.paused = true;
+        if self.radio_now_playing_active() {
+            self.playback.current_song = None;
+            self.playback.total = None;
+        }
+    }
+
     /// Handle OS media remote control (Linux MPRIS / macOS Now Playing).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn handle_mpris_control(&mut self, c: crate::mpris::MprisControl) {
@@ -5173,9 +5187,7 @@ impl App {
             }
             Stop => {
                 self.send_player(PlayerCommand::Stop);
-                self.playback.player_loaded = false;
-                self.playback.elapsed = std::time::Duration::ZERO;
-                self.playback.paused = false;
+                self.mark_stopped();
             }
             SeekDelta(dt_micros) => {
                 let cur = self.playback.elapsed.as_micros() as i128;
@@ -10584,5 +10596,68 @@ mod tests {
         assert_eq!(super::release_sort_key(&zero).year, Some(1999));
         let none = album_json(r#"{"id":"a","name":"A"}"#);
         assert_eq!(super::release_sort_key(&none).year, None);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod playback_tests {
+    use super::{App, PlayerMode, RADIO_SONG_ID_PREFIX};
+    use crate::config::Config;
+    use ratune_player::PlayerEvent;
+    use ratune_subsonic::Song;
+    use std::time::Duration;
+
+    fn song(id: &str) -> Song {
+        serde_json::from_str(&format!(r#"{{"id":"{id}","title":"{id}"}}"#)).expect("song")
+    }
+
+    /// App playing `current`, with tracks "a" and "b" queued and an unreachable server.
+    fn app_playing(current: Song) -> App {
+        let config = Config::from_toml_for_test(
+            r#"
+[server]
+url = "http://127.0.0.1:9"
+username = "user"
+
+[cache]
+enabled = false
+"#,
+        );
+        let mut app = App::new_with_mode(config, PlayerMode::Daemon, None).expect("app");
+        app.queue.songs = vec![song("a"), song("b")];
+        app.playback.current_song = Some(current);
+        app.playback.player_loaded = true;
+        app.playback.elapsed = Duration::from_secs(5);
+        app.playback.total = Some(Duration::from_secs(60));
+        app
+    }
+
+    #[tokio::test]
+    async fn queue_advances_after_failed_gapless_load() {
+        let mut app = app_playing(song("a"));
+        app.handle_player_event(PlayerEvent::Error("enqueue error: no route".into()));
+        app.handle_player_event(PlayerEvent::TrackEnded);
+        assert_eq!(app.queue.cursor, 1);
+    }
+
+    #[tokio::test]
+    async fn stop_keeps_library_track_selected() {
+        let mut app = app_playing(song("a"));
+        app.mark_stopped();
+        assert_eq!(
+            app.playback.current_song.as_ref().map(|s| s.id.as_str()),
+            Some("a")
+        );
+        assert_eq!(app.queue.cursor, 0);
+        assert_eq!(app.playback.elapsed, Duration::ZERO);
+        assert!(app.playback.paused && !app.playback.player_loaded);
+    }
+
+    #[tokio::test]
+    async fn stopped_radio_is_not_buffering() {
+        let mut app = app_playing(song(&format!("{RADIO_SONG_ID_PREFIX}1")));
+        app.mark_stopped();
+        assert!(app.playback.current_song.is_none());
+        assert!(!app.radio_buffering());
     }
 }

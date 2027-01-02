@@ -73,6 +73,7 @@ pub enum PlayerCommand {
     },
     Pause,
     Resume,
+    /// Halt playback and drop the current/next track. Does not emit [`PlayerEvent::TrackEnded`].
     Stop,
     SetVolume(f32),
     /// Seek to an absolute position in the current track.
@@ -189,6 +190,7 @@ fn player_thread(
         sample_buffer: &sample_buffer,
         skip_gen: 0,
         track: TrackState::default(),
+        track_active: false,
         downloads: Vec::new(),
     }
     .run();
@@ -236,6 +238,9 @@ struct Engine<'a> {
     /// Used to discard stale loads when the user skips rapidly.
     skip_gen: u64,
     track: TrackState,
+    /// True while a track is loaded in the sink. Cleared on stop so a delayed
+    /// rodio queue flush cannot be mistaken for a natural track end.
+    track_active: bool,
     /// In-flight downloads of loaded tracks, reported once complete. Cleared on
     /// every new play or stop, which also abandons unfinished ones.
     downloads: Vec<(String, StreamingReader)>,
@@ -363,6 +368,11 @@ impl Engine<'_> {
 
     /// Forget the current and next track (new play or stop).
     fn reset_tracks(&mut self) {
+        // rodio `stop()` only sets a flag; the sink can stay non-empty until the
+        // audio thread flushes it. Pause and mark the engine idle first so the
+        // next `tick()` cannot treat that flush as a natural `TrackEnded`.
+        self.track_active = false;
+        self.set_playing(false);
         self.player.stop();
         self.track = TrackState::default();
         self.downloads.clear();
@@ -373,6 +383,7 @@ impl Engine<'_> {
         // `append` after a stop blocks on the audio thread; drop a dead device first.
         self.poll_output();
         self.player.append(tapped);
+        self.track_active = true;
         self.set_playing(true);
         self.send(PlayerEvent::TrackStarted);
     }
@@ -383,12 +394,16 @@ impl Engine<'_> {
         // `append` after a stop blocks on the audio thread; drop a dead device first.
         self.poll_output();
         self.player.append(tapped);
+        self.track_active = true;
         self.set_playing(true);
         self.send(PlayerEvent::TrackStarted);
     }
 
     /// Progress tick, gapless hand-off detection, and natural end detection.
     fn tick(&mut self) {
+        if !self.track_active {
+            return;
+        }
         let player = self.player;
         if !player.is_paused() && !player.empty() {
             let elapsed = player.get_pos();
@@ -433,6 +448,7 @@ impl Engine<'_> {
         // While the next track is still loading, wait for it instead: it is
         // appended late and reported as TrackAdvanced, not TrackEnded.
         if self.track.was_playing && player.empty() && self.track.pending_next.is_none() {
+            self.track_active = false;
             self.track = TrackState::default();
             self.send(PlayerEvent::TrackEnded);
         }
@@ -541,6 +557,10 @@ impl Engine<'_> {
                     final_replay_gain = r;
                     self.skip_gen = g;
                 }
+                Ok(PlayerCommand::Stop) => {
+                    self.reset_tracks();
+                    return;
+                }
                 Ok(_other) => break,
                 Err(_) => break,
             }
@@ -589,6 +609,8 @@ impl Engine<'_> {
                     self.skip_gen = g;
                     newer = Some((PlayPayload::Cached(p), d, g, r));
                 }
+                // The old track was already reset, so just drop the loaded one.
+                Ok(PlayerCommand::Stop) => return,
                 Ok(_other) => break,
                 Err(_) => break,
             }
@@ -625,6 +647,10 @@ impl Engine<'_> {
                     final_url = u;
                     final_gen = g;
                     self.skip_gen = g;
+                }
+                Ok(PlayerCommand::Stop) => {
+                    self.reset_tracks();
+                    return;
                 }
                 Ok(_other) => break,
                 Err(_) => break,
@@ -667,6 +693,7 @@ impl Engine<'_> {
                 self.play_payload(PlayPayload::Cached(p), d, g, r);
                 return;
             }
+            Ok(PlayerCommand::Stop) => return,
             Ok(_) | Err(_) => {}
         }
 
@@ -681,6 +708,7 @@ impl Engine<'_> {
         // `append` after a stop blocks on the audio thread; drop a dead device first.
         self.poll_output();
         self.player.append(tapped);
+        self.track_active = true;
         self.set_playing(true);
         self.send(PlayerEvent::TrackStarted);
     }
@@ -699,6 +727,9 @@ impl Engine<'_> {
                 duration,
                 replay_gain,
             } => {
+                if !self.track_active {
+                    return;
+                }
                 let watch_url = url.clone();
                 self.spawn_enqueue(duration, Some(watch_url), replay_gain, move || {
                     load_url_track(&url)
@@ -709,12 +740,19 @@ impl Engine<'_> {
                 duration,
                 replay_gain,
             } => {
+                if !self.track_active {
+                    return;
+                }
                 self.spawn_enqueue(duration, None, replay_gain, move || {
                     read_cached_and_decode(&path).map(TrackSource::from_memory)
                 });
             }
             PlayerCommand::Pause => self.set_playing(false),
-            PlayerCommand::Resume => self.set_playing(true),
+            PlayerCommand::Resume => {
+                if self.track_active {
+                    self.set_playing(true);
+                }
+            }
             PlayerCommand::Stop => self.reset_tracks(),
             PlayerCommand::SetVolume(v) => self.player.set_volume(v),
             PlayerCommand::Seek(pos) => {

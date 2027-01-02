@@ -115,7 +115,7 @@ impl ControlsClickCtx {
     pub fn from_app(app: &App) -> Self {
         Self {
             has_current_song: app.playback.current_song.is_some(),
-            paused: app.playback.paused,
+            paused: app.playback.paused || !app.playback.player_loaded,
             shuffled: app.queue.is_shuffled(),
             icons: app.theme.icons.clone(),
         }

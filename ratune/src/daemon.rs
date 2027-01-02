@@ -834,9 +834,7 @@ fn handle_client_message(app: &mut App, msg: ClientMessage, broadcast: &Broadcas
         }
         ClientMessage::Stop => {
             let _ = app.player_tx.send(ratune_player::PlayerCommand::Stop);
-            app.playback.player_loaded = false;
-            app.playback.elapsed = Duration::ZERO;
-            app.playback.paused = false;
+            app.mark_stopped();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             app.mpris_emit_props();
             broadcast.send_all(ServerMessage::Snapshot(SessionSnapshot::from_app(app)));
