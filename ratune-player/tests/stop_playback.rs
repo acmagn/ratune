@@ -1,7 +1,8 @@
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use ratune_player::{spawn_player, PlayerCommand, PlayerEvent};
@@ -200,4 +201,75 @@ fn natural_end_still_emits_track_ended() {
         ended.iter().any(|e| e.contains("TrackEnded")),
         "natural end should still emit TrackEnded: {ended:?}"
     );
+}
+
+/// Serves `path` once, holding the response until told to send it. Returns the URL,
+/// a receiver that fires when the request arrives, and the sender that releases it.
+fn serve_held(path: &Path) -> (String, Receiver<()>, Sender<()>) {
+    let body = std::fs::read(path).expect("read wav");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/track.wav", listener.local_addr().unwrap());
+    let (requested_tx, requested_rx) = channel();
+    let (release_tx, release_rx) = channel();
+    std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().expect("accept");
+        let _ = conn.read(&mut [0u8; 2048]);
+        let _ = requested_tx.send(());
+        let _ = release_rx.recv();
+        let _ = write!(
+            conn,
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = conn.write_all(&body);
+    });
+    (url, requested_rx, release_tx)
+}
+
+/// Send Stop while the command built by `play` is still loading, then check that the
+/// load is dropped and the player still accepts a new track.
+fn assert_stop_cancels_load(name: &str, play: impl FnOnce(String) -> PlayerCommand) {
+    let path = temp_wav(name, Duration::from_secs(4));
+    let (url, requested, release) = serve_held(&path);
+    let (tx, rx, handle, _) = spawn_player();
+    tx.send(play(url)).unwrap();
+    requested
+        .recv_timeout(Duration::from_secs(5))
+        .expect("player never requested the track");
+    tx.send(PlayerCommand::Stop).unwrap();
+    release.send(()).unwrap();
+    let after = drain_for(&rx, Duration::from_secs(2));
+
+    tx.send(PlayerCommand::PlayCached {
+        path: path.clone(),
+        duration: Some(Duration::from_secs(4)),
+        gen: 2,
+        replay_gain: None,
+    })
+    .unwrap();
+    let next = wait_for(&rx, Duration::from_secs(5), |ev| {
+        matches!(ev, PlayerEvent::TrackStarted)
+    });
+    shutdown(tx, handle, &path);
+
+    assert!(after.is_empty(), "stopped load still reported: {after:?}");
+    assert!(
+        next.iter().any(|e| e.contains("TrackStarted")),
+        "Play after a cancelled load never started: {next:?}"
+    );
+}
+
+#[test]
+fn stop_while_track_is_loading_cancels_it() {
+    assert_stop_cancels_load("loading", |url| PlayerCommand::PlayUrl {
+        url,
+        duration: Some(Duration::from_secs(4)),
+        gen: 1,
+        replay_gain: None,
+    });
+}
+
+#[test]
+fn stop_while_radio_is_loading_cancels_it() {
+    assert_stop_cancels_load("radio", |url| PlayerCommand::PlayLiveStream { url, gen: 1 });
 }

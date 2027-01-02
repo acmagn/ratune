@@ -627,7 +627,7 @@ fn np_context(app: &App) -> NowPlayingContext<'_> {
         song: app.playback.current_song.as_ref(),
         elapsed: app.playback.elapsed,
         total: app.playback.total,
-        paused: app.playback.paused || !app.playback.player_loaded,
+        paused: app.playback.paused,
         volume_percent: app.config.default_volume,
         queue_total_duration_secs: if is_radio {
             None

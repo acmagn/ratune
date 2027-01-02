@@ -1804,6 +1804,10 @@ impl Config {
             );
         }
 
+        Self::from_file_config(file_cfg, subsonic_pass)
+    }
+
+    fn from_file_config(file_cfg: FileConfig, subsonic_pass: String) -> Result<Self> {
         let ui = &file_cfg.ui;
         let nptab = ui.nptab.as_ref();
         let row = ui.row_now_playing.as_ref();
@@ -2892,6 +2896,15 @@ pub fn load_scrobble_api_key() -> Result<(ratune_scrobble::ScrobbleService, Stri
         );
     }
     Ok((service, api_key.to_string()))
+}
+
+#[cfg(test)]
+impl Config {
+    /// Config for tests, built without reading the user's config, env or keyring.
+    pub(crate) fn from_toml_for_test(text: &str) -> Self {
+        let file_cfg = toml::from_str(text).expect("toml");
+        Self::from_file_config(file_cfg, "password".into()).expect("config")
+    }
 }
 
 #[cfg(test)]

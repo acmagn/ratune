@@ -557,6 +557,10 @@ impl Engine<'_> {
                     final_replay_gain = r;
                     self.skip_gen = g;
                 }
+                Ok(PlayerCommand::Stop) => {
+                    self.reset_tracks();
+                    return;
+                }
                 Ok(_other) => break,
                 Err(_) => break,
             }
@@ -605,6 +609,8 @@ impl Engine<'_> {
                     self.skip_gen = g;
                     newer = Some((PlayPayload::Cached(p), d, g, r));
                 }
+                // The old track was already reset, so just drop the loaded one.
+                Ok(PlayerCommand::Stop) => return,
                 Ok(_other) => break,
                 Err(_) => break,
             }
@@ -641,6 +647,10 @@ impl Engine<'_> {
                     final_url = u;
                     final_gen = g;
                     self.skip_gen = g;
+                }
+                Ok(PlayerCommand::Stop) => {
+                    self.reset_tracks();
+                    return;
                 }
                 Ok(_other) => break,
                 Err(_) => break,
@@ -683,6 +693,7 @@ impl Engine<'_> {
                 self.play_payload(PlayPayload::Cached(p), d, g, r);
                 return;
             }
+            Ok(PlayerCommand::Stop) => return,
             Ok(_) | Err(_) => {}
         }
 
