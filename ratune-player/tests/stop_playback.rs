@@ -252,7 +252,16 @@ fn assert_stop_cancels_load(name: &str, play: impl FnOnce(String) -> PlayerComma
     });
     shutdown(tx, handle, &path);
 
-    assert!(after.is_empty(), "stopped load still reported: {after:?}");
+    // Without an audio device (as on CI) the player also reports its output as lost.
+    assert!(
+        after.iter().all(|ev| matches!(
+            ev,
+            PlayerEvent::OutputLost(_)
+                | PlayerEvent::OutputUnavailable(_)
+                | PlayerEvent::OutputRestored
+        )),
+        "stopped load still reported: {after:?}"
+    );
     assert!(
         next.iter().any(|e| e.contains("TrackStarted")),
         "Play after a cancelled load never started: {next:?}"
