@@ -2264,7 +2264,7 @@ default_volume = 70
 max_bit_rate = 0   # 0 = unlimited; set e.g. 320 to cap streaming bitrate
 # [player.transcode]   # Subsonic stream `format` for suffixes ratune cannot play
 # ape = "flac"
-# opus = "mp3"
+# (opus is played natively; no transcode entry needed)
 # mpris = true     # Linux MPRIS / macOS Now Playing for media keys (default: true)
 # queue_loop = true   # wrap to first track after the last queue item (default: true)
 # queue_consume = false          # remove each track from the queue once it finishes playing

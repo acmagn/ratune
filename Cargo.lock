@@ -2442,6 +2442,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "opus-pure"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5698f600b1e6ade6b0122e8de6f94c30cb2d15cd74df2e0e34ebaeca3c6ba7f7"
+
+[[package]]
 name = "ordered-stream"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2840,6 +2846,7 @@ name = "ratune-player"
 version = "0.4.1"
 dependencies = [
  "anyhow",
+ "opus-pure",
  "reqwest",
  "rodio",
 ]

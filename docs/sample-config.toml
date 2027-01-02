@@ -109,6 +109,8 @@ password = ""
 #                  provides mp3, flac, opus, and aac; other servers usually
 #                  provide mp3. Unlisted suffixes are direct-played. Playback
 #                  and the offline cache both use the transcoded bytes.
+#                  Note: Ogg Opus is decoded natively by ratune (pure-Rust
+#                  decoder), so no transcode entry is needed for `opus`.
 # replay_gain    — Enable ReplayGain volume adjustments if the server supports it.
 #                  Disabled by default, but can be set to to "track", "album", or
 #                  "auto".
@@ -130,7 +132,7 @@ queue_loop = true
 
 # [player.transcode]
 # ape = "flac"
-# opus = "mp3"
+# (opus is played natively; no transcode entry needed)
 
 # -----------------------------------------------------------------------------
 # [ratings] — per-user song ratings (Subsonic setRating)

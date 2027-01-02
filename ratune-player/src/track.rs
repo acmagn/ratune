@@ -19,6 +19,7 @@ use anyhow::{Context, Result};
 use rodio::source::SeekError;
 use rodio::{ChannelCount, Decoder, SampleRate, Source};
 
+use crate::opus_source::{is_ogg_opus, OpusSource};
 use crate::stream::StreamingReader;
 
 /// Slack added to the estimated byte offset of a seek target before checking it
@@ -46,6 +47,8 @@ pub fn is_not_buffered(err: &SeekError) -> bool {
 enum TrackDecoder {
     Memory(Decoder<Cursor<Vec<u8>>>),
     Stream(Decoder<StreamingReader>),
+    Opus(OpusSource<Cursor<Vec<u8>>>),
+    OpusStream(OpusSource<StreamingReader>),
 }
 
 pub struct TrackSource {
@@ -70,9 +73,30 @@ impl TrackSource {
         }
     }
 
+    /// Fully in-memory Ogg Opus track (cache file or whole-body download).
+    #[must_use]
+    pub fn from_opus_memory(source: OpusSource<Cursor<Vec<u8>>>) -> Self {
+        Self {
+            decoder: TrackDecoder::Opus(source),
+            stream: None,
+            seekable: false,
+            download: None,
+        }
+    }
+
     /// Decode while `reader` is still downloading.
     pub fn from_stream(reader: StreamingReader) -> Result<Self> {
         let len = reader.content_length();
+        // Ogg Opus: symphonia has no Opus codec, so route to opus-pure.
+        if is_ogg_opus(&reader.snapshot()) {
+            let source = OpusSource::new(reader.reopen())?;
+            return Ok(Self {
+                decoder: TrackDecoder::OpusStream(source),
+                stream: None,
+                seekable: false,
+                download: Some(reader.reopen()),
+            });
+        }
         let stream = reader.reopen();
         let download = reader.reopen();
         let decoder = build_stream_decoder(reader, len)?;
@@ -90,6 +114,15 @@ impl TrackSource {
     /// at the end) when the server sent no `Content-Length`.
     pub fn from_completed_stream(reader: StreamingReader) -> Result<Self> {
         let len = reader.wait_complete()?;
+        if is_ogg_opus(&reader.snapshot()) {
+            let source = OpusSource::new(reader.reopen())?;
+            return Ok(Self {
+                decoder: TrackDecoder::OpusStream(source),
+                stream: None,
+                seekable: false,
+                download: Some(reader.reopen()),
+            });
+        }
         let download = reader.reopen();
         let decoder = build_stream_decoder(reader, Some(len))?;
         Ok(Self {
@@ -138,6 +171,8 @@ macro_rules! with_decoder {
         match $self {
             TrackDecoder::Memory($d) => $body,
             TrackDecoder::Stream($d) => $body,
+            TrackDecoder::Opus($d) => $body,
+            TrackDecoder::OpusStream($d) => $body,
         }
     };
 }

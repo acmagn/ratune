@@ -33,6 +33,7 @@ Ratune was built to bring together a combination of features often missing from 
 ## Highlights
 
 - **Playback**: Gapless queue, seek, shuffle/unshuffle, playlist management, and a player daemon.
+- **Opus playback**: Native Ogg Opus decoding via a pure-Rust decoder — `.opus` tracks play directly, no server-side transcoding required (seeking is not supported for Opus).
 - **Internet radio**: Stations from your server
 - **Album Art**: Display using Kitty graphics and [ratatui-image](https://github.com/ratatui/ratatui-image) (see link for compatible terminals)
 - **Lyrics**: Synced lyrics via LRCLib (default), NetEase Cloud Music, or your Subsonic server. Optional on-disk cache for offline use
